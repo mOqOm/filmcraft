@@ -4,15 +4,18 @@
 //! whole milliseconds, and OBS's remux to MP4 carries that rounding into sample durations of 1008,
 //! 1008, 1056… Placing each decoded packet at its own timestamp overwrote the end of one packet and
 //! left a hole of silence after another: playback and export crackled throughout. The streams here
-//! are AAC from our own encoder (and PCM and FLAC) muxed with such timestamps; read back block by
-//! block, as playback reads them, they must be exactly the access units decoded back to back.
+//! are AAC from our own encoder (and PCM, FLAC and Vorbis) muxed with such timestamps; read back
+//! block by block, as playback reads them, they must be exactly the access units decoded back to
+//! back.
 
 use std::io::Cursor;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use filmcraft_isobmff::{Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_matroska::{LacingMode, MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use filmcraft_media::MediaSource;
+use filmcraft_media::reader::{ByteReader, MemReader};
 
 use crate::audio::PacketDecoder;
 use crate::{MkvSource, Mp4Source};
@@ -243,6 +246,172 @@ fn matroska_flac_frames_play_back_to_back() {
         let (n, first) = mismatches(&played(&src, rate, frames), &want, 0);
         assert_eq!(n, 0, "{rate} Hz: {n} samples differ from the frames decoded back to back, first (channel, sample) {first:?}");
     }
+}
+
+/// Bits packed from the least significant bit of each byte on, as Vorbis packs its headers and
+/// packets (Vorbis I specification §2.1.4).
+#[derive(Default)]
+struct LsbBits(Vec<u8>, usize);
+
+impl LsbBits {
+    fn put(&mut self, v: u32, n: u32) -> &mut Self {
+        for k in 0..n {
+            if self.1.is_multiple_of(8) {
+                self.0.push(0);
+            }
+            *self.0.last_mut().unwrap() |= ((v >> k & 1) as u8) << (self.1 % 8);
+            self.1 += 1;
+        }
+        self
+    }
+}
+
+/// Packets in [`vorbis_mkv`].
+const VORBIS_PACKETS: usize = 47;
+
+/// Whether packet `k` of [`vorbis_mkv`] is a long block (2048) or a short one (256): short first,
+/// as libvorbis starts, and three short ones for a transient.
+fn vorbis_long(k: usize) -> bool {
+    k != 0 && !(20..23).contains(&k)
+}
+
+/// A stereo Vorbis stream at `rate` with headers of our own (Vorbis I specification §4.2): one
+/// floor of type 1 and one residue whose values are ±1 from a two-entry codebook, so that each
+/// packet decodes to noise of its own. Muxed into Matroska stamped to the millisecond as ffmpeg
+/// stamps it, and the packets decoded back to back.
+fn vorbis_mkv(rate: u32) -> (Arc<[u8]>, Vec<Vec<f32>>) {
+    // version 0, 2 channels, `rate`, no bitrates, blocks of 2^8 and 2^11, the framing bit
+    let id = [b"\x01vorbis".as_slice(), &[0; 4], &[2], &rate.to_le_bytes(), &[0; 12], &[0xB8, 1]].concat();
+    let comment = [b"\x03vorbis".as_slice(), &[0; 8], &[1]].concat();
+    let mut s = LsbBits::default();
+    // two codebooks of one dimension and two entries of one bit: the residue's class book, and its
+    // values -1 and +1 (lookup type 1: minimum -1, delta 2, multiplicands 0 and 1 of one bit)
+    s.put(1, 8);
+    s.put(0x56_4342, 24).put(1, 16).put(2, 24).put(0, 2).put(0, 10).put(0, 4);
+    s.put(0x56_4342, 24).put(1, 16).put(2, 24).put(0, 2).put(0, 10).put(1, 4);
+    s.put(0xE280_0001, 32).put(0x62A0_0001, 32).put(0, 4).put(0, 1).put(0b10, 2);
+    // one time placeholder; floor 1 with no partitions, multiplier 1 and 8 range bits
+    s.put(0, 6).put(0, 16);
+    s.put(0, 6).put(1, 16).put(0, 5).put(0, 2).put(8, 4);
+    // residue 1 over bins 0 to 64 in partitions of 8, one class, codebook 1 on the first pass
+    s.put(0, 6).put(1, 16).put(0, 24).put(64, 24).put(7, 24).put(0, 6).put(0, 8).put(1, 3).put(0, 1).put(1, 8);
+    // mapping 0: one submap, no coupling, floor 0 and residue 0
+    s.put(0, 6).put(0, 16).put(0, 4).put(0, 24);
+    // mode 0 the short block, mode 1 the long one; the framing bit
+    s.put(1, 6);
+    for long in [0, 1] {
+        s.put(long, 1).put(0, 32).put(0, 8);
+    }
+    s.put(1, 1);
+    let setup = [b"\x05vorbis".as_slice(), &s.0].concat();
+    let mut seed = 0x2545_F491u32;
+    let mut noise = |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % n
+    };
+    let packets: Vec<Vec<u8>> = (0..VORBIS_PACKETS)
+        .map(|k| {
+            let mut p = LsbBits::default();
+            // an audio packet, its mode, and for a long block whether its neighbours are long
+            p.put(0, 1).put(u32::from(vorbis_long(k)), 1);
+            if vorbis_long(k) {
+                p.put(u32::from(k > 0 && vorbis_long(k - 1)), 1).put(u32::from(vorbis_long(k + 1)), 1);
+            }
+            // each channel's floor: in use, the amplitudes at its two posts
+            for _ in 0..2 {
+                p.put(1, 1).put(180 + noise(60), 8).put(180 + noise(60), 8);
+            }
+            // each partition: both channels' class (entry 0), then both channels' 8 values
+            for _ in 0..8 {
+                p.put(0, 2).put(noise(1 << 16), 16);
+            }
+            p.0
+        })
+        .collect();
+    let mut dec = PacketDecoder::new(symphonia::core::codecs::CODEC_TYPE_VORBIS, rate, Some([id.as_slice(), &setup].concat())).unwrap();
+    let mut want = vec![Vec::new(), Vec::new()];
+    let mut starts = Vec::new();
+    for p in &packets {
+        starts.push(want[0].len() as i64);
+        for (o, c) in want.iter_mut().zip(dec.decode(p, 0).unwrap()) {
+            o.extend(c);
+        }
+    }
+    assert!(want[0].len() > 40 * 1024 && want[0].iter().any(|x| x.abs() > 0.01), "the stream decodes");
+    let mut spec = TrackSpec::new(TrackKind::Audio, "A_VORBIS");
+    // the three headers, Xiph-laced: their count less one and the sizes of the first two
+    spec.codec_private = [&[2, id.len() as u8, comment.len() as u8], id.as_slice(), &comment, &setup].concat();
+    spec.audio = Some((f64::from(rate), 2, None));
+    // as ffmpeg muxes libvorbis: the first packet half its (short) block before the second, and that
+    // half block as `CodecDelay`
+    let ns = |samples: i64| (samples * 1_000_000_000 + i64::from(rate) / 2).div_euclid(i64::from(rate));
+    spec.codec_delay_ns = ns(128) as u64;
+    let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], MuxOptions::default()).unwrap();
+    for (k, (p, at)) in packets.iter().zip(starts).enumerate() {
+        w.write_frame(0, ns(if k == 0 { -128 } else { at }), true, p, None).unwrap();
+    }
+    (w.finish().unwrap().into_inner().into(), want)
+}
+
+/// A Vorbis packet lasts a quarter of the previous packet's block and a quarter of its own, which
+/// millisecond stamps can't express either: libvorbis's packets in ffmpeg's Matroska are stamped
+/// -3, 0, 12, 33, 55… ms at 48 kHz. Placed at its stamp, a packet overlapped the one before or
+/// left a hole after it (at 48 kHz, of 16 or 32 samples).
+#[test]
+fn matroska_vorbis_packets_play_back_to_back() {
+    for rate in [48_000u32, 44_100] {
+        let (mkv, want) = vorbis_mkv(rate);
+        let src = MkvSource::open("vorbis.mkv", mkv.clone()).unwrap();
+        let (n, first) = mismatches(&played(&src, rate, want[0].len()), &want, 0);
+        assert_eq!(n, 0, "{rate} Hz: {n} samples differ from the packets decoded back to back, first (channel, sample) {first:?}");
+        // random access (a fresh source, so a cold decoder primed with the packet before) gives
+        // the same samples, around the short blocks too
+        let src = MkvSource::open("vorbis.mkv", mkv).unwrap();
+        for start in [30_011usize, 19_000] {
+            let got = src.audio(start as i64, 4_800, rate).unwrap().channels;
+            let at: Vec<Vec<f32>> = want.iter().map(|c| c[start..start + 4_800].to_vec()).collect();
+            assert_eq!(mismatches(&got, &at, 0).0, 0, "{rate} Hz: seek to {start}");
+        }
+    }
+}
+
+/// A reader that fails the first read starting at `at` with `WouldBlock`, marking it pending, and
+/// serves it afterwards: the web build's Blob reads while a chunk is being fetched.
+struct FetchingOnce {
+    bytes: Arc<[u8]>,
+    at: u64,
+    fetched: AtomicBool,
+}
+
+impl ByteReader for FetchingOnce {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if offset == self.at && !self.fetched.swap(true, Ordering::Relaxed) {
+            return Err(filmcraft_media::pending::would_block());
+        }
+        MemReader(self.bytes.clone()).read_at(offset, buf)
+    }
+}
+
+/// A Vorbis packet still being fetched when the file opens fails the open, which the media pool and
+/// the web import retry once the bytes are there, instead of leaving the packets after it at their
+/// millisecond stamps for as long as the source stays open.
+#[test]
+fn matroska_vorbis_open_waits_for_a_packet_being_fetched() {
+    let rate = 48_000;
+    let (mkv, want) = vorbis_mkv(rate);
+    let at = filmcraft_matroska::open(&mkv[..]).unwrap().tracks[0].samples[10].offset;
+    let reader = Arc::new(FetchingOnce { bytes: mkv, at, fetched: AtomicBool::new(false) });
+    let _ = filmcraft_media::pending::take();
+    assert!(MkvSource::open_reader("vorbis.mkv", reader.clone()).is_err(), "opened while a packet was being fetched");
+    assert!(filmcraft_media::pending::take(), "the deferred read is left for the caller to retry");
+    let src = MkvSource::open_reader("vorbis.mkv", reader).unwrap();
+    let (n, first) = mismatches(&played(&src, rate, want[0].len()), &want, 0);
+    assert_eq!(n, 0, "{n} samples differ from the packets decoded back to back, first (channel, sample) {first:?}");
 }
 
 /// #790: the encoder priming stored as `CodecDelay` (1024 samples: 21.333 ms at 48 kHz, 23.220 ms
