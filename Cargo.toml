@@ -192,6 +192,46 @@ winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a
 # port-kit overridden: egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "6efc317490d9aaac118cd7a2bc9471b0a2eca96d" }
 # port-kit overridden: winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
 
+# The H.264 decoder's picture API (High 4:2:2 and High 10) from the mOqOm/craft-libs fork, until
+# storytold/craft-libs merges it; craft-media and craft-audio follow so craft-media builds once.
+[patch."https://github.com/storytold/craft-libs"]
+craft-video = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-media = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-audio = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+# The crates craft-audio and craft-video pull in from the fork (the craft umbrella turns on
+# craft-audio's ui feature), on the same commit so each builds once.
+craft-atomic = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-behavior = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-cloud-ui = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-codepage = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-docpath = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-font-catalog = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-fonts-build = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-font-os-windows = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-geom = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-host = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-i18n = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-keymap = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-pathops = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-pdf = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-platform = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-quit = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-settings = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-svg = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-theme = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-tracked = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-ui = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-ui-canvas = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-ui-contract = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-ui-macros = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-ui-panels = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-ui-patterns = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-ui-shell = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-ui-widgets = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-win32 = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-window = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+craft-xml = { git = "https://github.com/mOqOm/craft-libs", rev = "06ba74254087409c7535ad64307516c80750d454" }
+
 # cl's app mode (craft-libs docs/development.md, "App workspaces"): every command selects these packages,
 # so egui, eframe and the craft crates resolve to one feature set and build once per target dir.
 [workspace.metadata.cl]
